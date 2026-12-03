@@ -149,6 +149,13 @@ Both BFWalk and RWR perform better than random in recovering known-disease assoc
 ![leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png)
 *Figure 2: ROC and PRC for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 20 tested diseases.*
 
+#### Known drug targets, 20 diseases
+
+With known drug targets as seeds (`--seed-genes known_drug_targets --n-diseases 20`), 14 of the 20 diseases could be tested (1,544 held-out targets); the other 6 have fewer than 2 known drug targets in their graph. All methods perform far better than random and have a similar AUROC (0.84–0.86). On the PRC, BFWalk is better than RWR at the top of the list, and RRF, Borda, RRA and intersection are better than both. Aggregating BFWalk and RWR ranks, especially with RRF, is therefore the better choice for recovering known drug targets too.
+
+![leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png)
+*Figure 3: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods, with known drug targets as seeds, in 14 diseases (1,544 held-out known drug targets).*
+
 
 ## This pipeline vs Open Targets Platform scores
 

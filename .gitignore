@@ -17,3 +17,6 @@ validation/leave_one_out_7diseases/*
 !validation/leave_one_out_20diseases/
 validation/leave_one_out_20diseases/*
 !validation/leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png
+!validation/leave_one_out_known_drug_targets_20diseases/
+validation/leave_one_out_known_drug_targets_20diseases/*
+!validation/leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png
