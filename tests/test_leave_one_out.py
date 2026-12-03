@@ -171,6 +171,47 @@ def test_disease_ids_are_translated_by_cross_reference(tmp_path):
     assert mapped == {"EFO_0003767": "MONDO_0005265", "EFO_0000001": "EFO_0000001", "EFO_9999999": None}
 
 
+def test_known_drug_targets_are_the_seeds(tmp_path):
+    """--seed-genes known_drug_targets: the seeds are the targets with a clinical_precedence (known_drug) score
+    > 0 for the disease's Open Targets ID, not the catalogue's disease-associated genes; compare_scores.py then
+    hides the known_drug datatype from its baseline instead of the genetic one."""
+    catalogue = tmp_path / "catalogue"
+    # Genetic seeds X and Z (Z not in the graph); the known drug targets are S1, S2, S3.
+    _write_disease(catalogue, "STAR", _star_graph(), {X: 0.6, Z: 0.8, S2: 0.5})
+    disease_file = tmp_path / "disease.parquet"
+    pd.DataFrame({"id": [STAR_OT_ID], "dbXRefs": [["STAR"]]}).to_parquet(disease_file, index=False)
+    association_dir = tmp_path / "associations"
+    association_dir.mkdir()
+    rows = [(S1, "clinical_precedence", 0.8), (S2, "clinical_precedence", 0.4), (S3, "clinical_precedence", 0.2),
+            (Y, "clinical_precedence", 0.0), (X, "europepmc", 0.9), (S1, "europepmc", 0.3)]
+    pd.DataFrame([{"targetId": target, "diseaseId": STAR_OT_ID, "aggregationType": "datasourceId",
+                   "aggregationValue": source, "associationScore": score} for target, source, score in rows]
+                 ).to_parquet(association_dir / "part-0.parquet", index=False)
+    out_dir = tmp_path / "out"
+    assert loo.main(["--catalogue", str(catalogue), "--out-dir", str(out_dir), "--seed-genes", "known_drug_targets",
+                     "--association-dir", str(association_dir), "--disease-file", str(disease_file)]) == 0
+
+    star = out_dir / "STAR_leave_one_out"
+    assert sorted(p.name for p in star.iterdir() if p.is_dir()) == sorted(["full", S1, S2, S3])  # not X, not Y
+    details = pd.read_csv(star / "scores_left_out_details.tsv", sep="\t").set_index("gene")
+    assert details["known_drug_evidence"].to_dict() == {S1: 0.8, S2: 0.4, S3: 0.2}
+    assert details["genetic_evidence"].to_dict() == {S1: 0.0, S2: 0.5, S3: 0.0}
+    assert (details["bfwalk_rank"] == 2.5).all()  # the same star as the genetic run: S1 ties with X
+    key = json.loads((star / "cache_key.json").read_text())
+    assert key["seed_genes"] == "known_drug_targets" and key["seeds"] == [S1, S2, S3]
+
+    assert cs.main(["--leave-one-out-dir", str(out_dir), "--association-dir", str(association_dir),
+                    "--disease-file", str(disease_file)]) == 0
+    compared = pd.read_csv(star / "compare_scores_details.tsv", sep="\t").set_index("gene")
+    assert compared.loc[S1, "ot_score"] == 0.3  # literature, not the 0.8 known_drug row
+
+
+def test_known_drug_targets_need_open_targets_files():
+    with pytest.raises(SystemExit):
+        loo.parse_args(["--catalogue", "c", "--seed-genes", "known_drug_targets"])
+    assert loo.parse_args(["--catalogue", "c"]).out_dir == loo.VALIDATION_DIR / "leave_one_out"
+
+
 def test_unchanged_inputs_are_not_scored_again(tmp_path):
     """A second run on the same files and parameters reuses the scores; a changed input file, a changed
     parameter or --recompute scores again."""

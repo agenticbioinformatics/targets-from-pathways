@@ -2,6 +2,9 @@
 
 For each disease (<catalogue>/<diseaseId>_disease_graph/), every seed (in the graph)is held out iteratively:
 BFWalk and RWR (pipeline/stage5_score_candidates.py) score other genes in the graph.
+The seeds are either the catalogue's disease-associated genes (--seed-genes genetic, the default) or the disease's
+known drug targets (--seed-genes known_drug_targets): the targets with an Open Targets known_drug datatype score
+(the clinical_precedence datasource, direct associations) > 0, read from --association-dir.
 Five rank aggregation methods ask whether BFWalk and RWR are
 complementary and which aggregation method is best. Each held-out gene's rank under each ranking gives AUROC, AUPRC,
 precision@k and recall@k. Combined_score_tests check each aggregation against BFWalk, RWR
@@ -9,7 +12,7 @@ and random.
 
 Caching: a disease is scored again only if something its scores depend on changed: the sha256 of its graph and
 seed files (CACHE_INPUT_FILES), --restart-prob, --bfwalk-alpha, the BFWalk version or the held-out seeds (set by
---max-seeds and --seed). Otherwise its scores are read back from scores_left_out_details.tsv using cache_key.json
+--max-seeds and --seed), and, for known drug targets, the seed set. Otherwise its scores are read back from scores_left_out_details.tsv using cache_key.json
 (--recompute ignores the cache and recomputes).
 """
 
@@ -18,6 +21,7 @@ import importlib.metadata
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -30,6 +34,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pyarrow.compute as pa_compute
+import pyarrow.dataset as pa_dataset
+import pyarrow.parquet as pa_parquet
 from scipy.special import digamma
 from scipy.stats import beta, wilcoxon
 
@@ -37,6 +44,7 @@ VALIDATION_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(VALIDATION_DIR.parent / "pipeline"))
 import stage5_score_candidates as sc
 from stage0_schemas import SeedGenesSchema, load_graph, sha256_of_file
+from stage1_ingest import DATASOURCE_TO_DATATYPE
 
 METHODS = ["bfwalk", "rwr"]
 # Rank aggregations of BFWalk and RWR (see combined_scores): whether the two methods are complementary.
@@ -54,12 +62,16 @@ LOO_SUFFIX = "_leave_one_out"
 CACHE_FILE = "cache_key.json"
 # The files of a catalogue disease that its scores are computed from (graph_metadata.json is only a summary).
 CACHE_INPUT_FILES = ["graph_weight.npz", "graph_sign.npz", "graph_gene_index.json", "disease_seed_genes.tsv"]
-RECORD_COLUMNS = ["gene", "status", "genetic_evidence", "n_seeds", "n_candidates",
+RECORD_COLUMNS = ["gene", "status", "genetic_evidence", "known_drug_evidence", "n_seeds", "n_candidates",
                   "bfwalk_score", "bfwalk_rank", "rwr_score", "rwr_rank"] + [f"{combination}_rank" for combination in COMBINATIONS]
 # A uniformly random ranking's expected AUROC; its ROC curve is the diagonal.
 RANDOM_AUROC = 0.5
 # Random rankings sampled for a random ranking's expected AUPRC (see random_auprc).
 RANDOM_DRAWS = 200
+# What the held-out seeds are (--seed-genes): the catalogue's disease-associated genes, or known drug targets.
+SEED_GENES = {"genetic": "disease-associated genes", "known_drug_targets": "known drug targets"}
+# The Open Targets datatype of known drug targets (its datasource: clinical_precedence).
+KNOWN_DRUG_DATATYPE = "known_drug"
 
 logger = logging.getLogger("leave_one_out")
 
@@ -74,8 +86,19 @@ def parse_args(argv=None):
     parser.add_argument("--catalogue", type=Path, required=True,
                         help="build_graph_catalogue.py's output, e.g. "
                         "validation/Disease_graph_catalogue/disease_graph_catalogue.")
-    parser.add_argument("--out-dir", type=Path, default=VALIDATION_DIR / "leave_one_out",
-                        help="Output directory. Default: validation/leave_one_out/.")
+    parser.add_argument("--out-dir", type=Path, default=None,
+                        help="Output directory. Default: validation/leave_one_out/, or "
+                        "validation/leave_one_out_known_drug_targets/ with --seed-genes known_drug_targets.")
+    parser.add_argument("--seed-genes", choices=sorted(SEED_GENES), default="genetic",
+                        help="The seeds held out: 'genetic', the catalogue's disease-associated genes "
+                        "(disease_seed_genes.tsv), or 'known_drug_targets', the disease's targets with an Open "
+                        "Targets known_drug score > 0 (needs --association-dir and --disease-file). Default: genetic.")
+    parser.add_argument("--association-dir", type=Path, default=None,
+                        help="Open Targets association_by_datasource_direct parquet directory, for "
+                        "--seed-genes known_drug_targets, e.g. data/opentargets/26.06/association_by_datasource_direct.")
+    parser.add_argument("--disease-file", type=Path, default=None,
+                        help="Open Targets disease parquet of the same release as --association-dir, to translate "
+                        "the catalogue's disease IDs, e.g. data/opentargets/26.06/disease/disease.parquet.")
     parser.add_argument("--diseases", default=None,
                         help="Only these diseases, comma-separated Open Targets IDs, e.g. EFO_0003767,MONDO_0004975.")
     parser.add_argument("--n-diseases", type=int, default=None,
@@ -93,7 +116,13 @@ def parse_args(argv=None):
     parser.add_argument("--jobs", type=int, default=1, help="Held-out seeds scored in parallel. Default: 1.")
     parser.add_argument("--recompute", action="store_true",
                         help="Score every disease again, even if its cached results match its inputs.")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.seed_genes == "known_drug_targets" and (args.association_dir is None or args.disease_file is None):
+        parser.error("--seed-genes known_drug_targets needs --association-dir and --disease-file.")
+    if args.out_dir is None:
+        args.out_dir = VALIDATION_DIR / ("leave_one_out" if args.seed_genes == "genetic"
+                                         else f"leave_one_out_{args.seed_genes}")
+    return args
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -364,6 +393,45 @@ def select_diseases(catalogue, diseases, n_diseases):
     return available
 
 
+def map_disease_ids(diseases, disease_file):
+    """{catalogue disease ID: its ID in disease_file, or None}, by Stage 1's rule (resolve_disease_id): the same
+    ID, else the first disease listing it as a cross-reference ("EFO_0003767" -> xref "EFO:0003767")."""
+    disease_table = pa_parquet.read_table(disease_file, columns=["id", "dbXRefs"]).to_pandas()
+    known = set(disease_table["id"])
+    by_xref = {}
+    for disease_id, xrefs in zip(disease_table["id"], disease_table["dbXRefs"]):
+        if xrefs is not None:
+            for xref in xrefs:
+                by_xref.setdefault(xref, disease_id)
+    mapped = {}
+    for disease in diseases:
+        if disease in known:
+            mapped[disease] = disease
+        else:
+            mapped[disease] = by_xref.get(re.sub(r"^([A-Za-z]+)_", r"\1:", disease))
+    return mapped
+
+
+def known_drug_targets(association_dir, disease_file, diseases):
+    """{catalogue disease: Series target -> its Open Targets known_drug score (> 0)}, from the direct
+    associations of the disease's Open Targets ID (map_disease_ids). A disease not found has no entry."""
+    ot_ids = map_disease_ids(diseases, disease_file)
+    for disease in diseases:
+        if ot_ids[disease] is None:
+            logger.warning("%s: not in %s by ID or cross-reference - no known drug targets.", disease, disease_file)
+    datasources = [source for source, datatype in DATASOURCE_TO_DATATYPE.items() if datatype == KNOWN_DRUG_DATATYPE]
+    wanted = sorted({ot_id for ot_id in ot_ids.values() if ot_id is not None})
+    dataset = pa_dataset.dataset(sorted(Path(association_dir).glob("*.parquet")), format="parquet")
+    rows = dataset.to_table(
+        columns=["targetId", "diseaseId", "associationScore"],
+        filter=pa_compute.field("diseaseId").isin(wanted) & pa_compute.field("aggregationValue").isin(datasources)
+        & (pa_compute.field("associationScore") > 0),
+    ).to_pandas()
+    by_ot_id = {ot_id: group.groupby("targetId")["associationScore"].max() for ot_id, group in rows.groupby("diseaseId")}
+    return {disease: by_ot_id.get(ot_id, pd.Series(dtype=float)) for disease, ot_id in ot_ids.items()
+            if ot_id is not None}
+
+
 def robust_rank_aggregation(ranks):
     """Kolde et al. 2012's rho score of each candidate (lower is better). Its normalised ranks (rank / number of
     candidates) sorted, r(1) <= ... <= r(m); rho = min over j of P(Beta(j, m - j + 1) <= r(j)), the probability
@@ -450,13 +518,17 @@ def package_version(name):
         return None
 
 
-def cache_key(disease_dir, held_out, args):
-    """Everything a disease's leave-one-out scores depend on."""
+def cache_key(disease_dir, held_out, args, seeds=None):
+    """Everything a disease's leave-one-out scores depend on. Seeds other than the catalogue's (seeds given)
+    are part of the key themselves."""
     input_sha256 = {}
     for name in CACHE_INPUT_FILES:
         input_sha256[name] = sha256_of_file(disease_dir / name)
-    return {"input_sha256": input_sha256, "restart_prob": args.restart_prob, "bfwalk_alpha": args.bfwalk_alpha,
-            "bfwalk_version": package_version("bfwalk"), "held_out": [str(gene) for gene in held_out]}
+    key = {"input_sha256": input_sha256, "restart_prob": args.restart_prob, "bfwalk_alpha": args.bfwalk_alpha,
+           "bfwalk_version": package_version("bfwalk"), "held_out": [str(gene) for gene in held_out]}
+    if args.seed_genes != "genetic":
+        key.update(seed_genes=args.seed_genes, seeds=[str(gene) for gene in seeds])
+    return key
 
 
 def cached_details(out_dir, key):
@@ -506,8 +578,10 @@ def disease_logger(log_path):
     return child
 
 
-def run_disease(disease, args, ks, rng):
-    """Leave-one-out for one disease. Returns (summary rows, details of the ranked seeds) or None."""
+def run_disease(disease, args, ks, rng, drug_targets=None):
+    """Leave-one-out for one disease. Returns (summary rows, details of the ranked seeds) or None.
+    drug_targets: with --seed-genes known_drug_targets, the disease's known drug targets (Series target ->
+    known_drug score), the seeds instead of the catalogue's disease-associated genes."""
     disease_dir = args.catalogue / f"{disease}{GRAPH_SUFFIX}"
     out_dir = args.out_dir / f"{disease}{LOO_SUFFIX}"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -516,19 +590,20 @@ def run_disease(disease, args, ks, rng):
     _, _, gene_index, _ = load_graph(disease_dir)
     seed_table = SeedGenesSchema.validate(pd.read_csv(disease_dir / "disease_seed_genes.tsv", sep="\t"))
     evidence = dict(zip(seed_table["gene_id"], seed_table["score"]))
-    seeds = sorted(set(seed_table["gene_id"]) & set(gene_index))
+    candidates = seed_table["gene_id"] if drug_targets is None else drug_targets.index
+    seeds = sorted(set(candidates) & set(gene_index))
     held_out = seeds
     if args.max_seeds is not None and len(seeds) > args.max_seeds:
         held_out = sorted(rng.choice(seeds, args.max_seeds, replace=False))
-    log.info("%s: %d genes in the graph, %d seeds (%d / %d disease-associated genes are not in the graph); "
-             "holding out %d.", disease, len(gene_index), len(seeds),
-             len(seed_table) - len(seeds), len(seed_table), len(held_out))
+    log.info("%s: %d genes in the graph, %d seeds (%d / %d %s are not in the graph); holding out %d.", disease,
+             len(gene_index), len(seeds), len(candidates) - len(seeds), len(candidates),
+             SEED_GENES[args.seed_genes], len(held_out))
     if len(seeds) < 2:
         log.warning("Fewer than 2 seeds in the graph: holding one out leaves nothing to propagate from - skipped.")
         return None
 
     started = time.time()
-    key = cache_key(disease_dir, held_out, args)
+    key = cache_key(disease_dir, held_out, args, seeds)
     details = None if args.recompute else cached_details(out_dir, key)
     if details is not None:
         log.info("Cached: scores already exist (--recompute to score again).")
@@ -540,7 +615,11 @@ def run_disease(disease, args, ks, rng):
         init_args = (disease_dir, args.restart_prob, args.bfwalk_alpha, bfwalk_threads)
         records = run_seeds(seeds, held_out, out_dir, args.jobs, init_args)
         details = pd.DataFrame(records)
+        # A known drug target without a genetic-association score has none (0); every seed has a known_drug one.
         details["genetic_evidence"] = details["gene"].map(evidence)
+        if drug_targets is not None:
+            details["genetic_evidence"] = details["genetic_evidence"].fillna(0.0)
+            details["known_drug_evidence"] = details["gene"].map(drug_targets)
         details = details.reindex(columns=RECORD_COLUMNS)
         details.to_csv(out_dir / "scores_left_out_details.tsv", sep="\t", index=False, na_rep="NA")
         (out_dir / CACHE_FILE).write_text(json.dumps(key, indent=2))
@@ -550,7 +629,7 @@ def run_disease(disease, args, ks, rng):
     table = metrics_table(rankings, ranked["n_candidates"], ks, args.follow_up_k, args.seed)
     table.to_csv(out_dir / "metrics.tsv", sep="\t")
     plot_roc_pr(rankings, ranked["n_candidates"], out_dir / "roc_pr_curve.png",
-                f"{disease}: leave-one-out, {len(ranked)} held-out seeds, median "
+                f"{disease}: leave-one-out, {len(ranked)} held-out {SEED_GENES[args.seed_genes]}, median "
                 f"{int(ranked['n_candidates'].median())} candidates", args.follow_up_k)
     log.info("Leave-one-out metrics (%d held-out seeds, median %d candidates, %.0f s):\n%s", len(ranked),
              int(ranked["n_candidates"].median()), time.time() - started, format_metrics(table))
@@ -609,11 +688,17 @@ def main(argv=None):
     logger.info("leave_one_out.py %s", " ".join(sys.argv[1:] if argv is None else argv))
 
     diseases = select_diseases(args.catalogue, args.diseases, args.n_diseases)
+    drug_targets = None
+    if args.seed_genes == "known_drug_targets":
+        logger.info("Seeds: known drug targets (Open Targets %s datatype) from %s.", KNOWN_DRUG_DATATYPE,
+                    args.association_dir)
+        drug_targets = known_drug_targets(args.association_dir, args.disease_file, diseases)
+        diseases = [disease for disease in diseases if disease in drug_targets]
     summaries, all_ranked = [], []
     try:
         for n, disease in enumerate(diseases, start=1):
             logger.info("[%d/%d] %s", n, len(diseases), disease)
-            result = run_disease(disease, args, ks, rng)
+            result = run_disease(disease, args, ks, rng, None if drug_targets is None else drug_targets[disease])
             if result is not None:
                 summaries.append(result[0])
                 all_ranked.append(result[1])
@@ -628,7 +713,8 @@ def main(argv=None):
     summary = pd.concat(summaries, ignore_index=True)
     summary.to_csv(args.out_dir / "leave_one_out_summary.tsv", sep="\t", index=False)
     pooled = pd.concat(all_ranked, ignore_index=True)
-    title = f"Leave-one-out ({pooled['diseaseId'].nunique()} diseases, {len(pooled)} held-out genes)"
+    title = (f"Leave-one-out ({pooled['diseaseId'].nunique()} diseases, {len(pooled)} held-out "
+             f"{SEED_GENES[args.seed_genes]})")
     plot_roc({method: pooled[f"{method}_rank"] for method in METHODS}, pooled["n_candidates"],
              args.out_dir / "roc_curve_all_diseases.png", title)
     plot_roc_pr({ranking: pooled[f"{ranking}_rank"] for ranking in RANKINGS}, pooled["n_candidates"],

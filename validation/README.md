@@ -59,6 +59,27 @@ python validation/leave_one_out.py \
 
 For each disease, every seed is iteratively held out from the seeds set: Stage 5 (BFWalk and RWR) scores these held-out genes using the remaining seeds.
 
+### Known drug targets instead of disease-associated genes
+
+```
+python validation/leave_one_out.py \
+    --catalogue validation/Disease_graph_catalogue/disease_graph_catalogue \
+    --seed-genes known_drug_targets \
+    --association-dir data/opentargets/26.06/association_by_datasource_direct \
+    --disease-file data/opentargets/26.06/disease/disease.parquet \
+    --diseases EFO_0003767,MONDO_0004975 --jobs 8
+```
+
+The same leave-one-out on the same disease graphs, but the seeds are the disease's **known drug targets**: the
+targets with an Open Targets `known_drug` score > 0 (datasource `clinical_precedence`, direct associations, 26.06),
+instead of the disease-associated genes. Every known drug target in the graph is held out in turn and ranked from
+the remaining ones. The catalogue's 26.03 disease IDs are translated to 26.06 as in `compare_scores.py` (below);
+diseases without known drug targets in their graph are skipped. The output (default
+`validation/leave_one_out_known_drug_targets/`) has the same structure as below, with an extra
+`known_drug_evidence` column in `scores_left_out_details.tsv` (`genetic_evidence` is 0 for a drug target that is not
+a disease-associated gene). `compare_scores.py` run on this output hides the `known_drug` datatype from the Open
+Targets baseline instead of `genetic_association`.
+
 Without `--diseases` or `--n-diseases`, every disease in the catalogue is run. `--max-seeds N` holds out a random sample of N seeds per disease (`--seed`). A disease already scored from the same input files and parameters is not scored again; but `--recompute` forces re-scoring.
 
 ### Combining BFWalk and RWR

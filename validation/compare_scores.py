@@ -4,7 +4,8 @@ Reads leave_one_out.py's output (one <diseaseId>_leave_one_out/ directory per di
 compares three rankings of each held-out seed among the candidates of its own leave-one-out run:
 - bfwalk, rwr: the pipeline's scores;
 - open_targets: the gene's highest Open Targets datasource score for the disease, over every datasource
-  except the genetic_association ones (the evidence that made it a seed). This is "sorting the Open Targets data
+  except the genetic_association ones (the evidence that made it a seed; the known_drug one instead when
+  leave_one_out.py held out known drug targets, --seed-genes known_drug_targets). This is "sorting the Open Targets data
   by score" without the answer. Scores come from --association-dir (Open Targets association_by_datasource_direct).
 The catalogue's disease IDs are Open Targets 26.03's; each is looked up in --disease-file (the release of
 --association-dir) by ID, else by cross-reference, since 26.06 keeps many older EFO IDs only as dbXRefs.
@@ -20,8 +21,8 @@ roc_curve_vs_open_targets_all_diseases.png.
 """
 
 import argparse
+import json
 import logging
-import re
 import sys
 from pathlib import Path
 
@@ -29,14 +30,16 @@ import numpy as np
 import pandas as pd
 import pyarrow.compute as pa_compute
 import pyarrow.dataset as pa_dataset
-import pyarrow.parquet as pa_parquet
 from scipy.stats import wilcoxon
 
 from leave_one_out import (
     LOO_SUFFIX,
     VALIDATION_DIR,
+    CACHE_FILE,
+    KNOWN_DRUG_DATATYPE,
     auroc_from_rank,
     format_metrics,
+    map_disease_ids,
     metrics_table,
     mid_rank,
     parse_ks,
@@ -48,8 +51,10 @@ from stage1_ingest import DATASOURCE_TO_DATATYPE
 
 logger = logging.getLogger("compare_scores")
 PIPELINE_RANKINGS = {"bfwalk": "bfwalk_rank", "rwr": "rwr_rank"}
-# The held-out gene's genetic evidence is exactly what the validation hides from the baseline.
+# The held-out gene's evidence that made it a seed is exactly what the validation hides from the baseline:
+# genetic association, or known drug for leave_one_out.py --seed-genes known_drug_targets.
 HIDDEN_DATATYPE = "genetic_association"
+HIDDEN_DATATYPES = {"genetic": HIDDEN_DATATYPE, "known_drug_targets": KNOWN_DRUG_DATATYPE}
 ALPHA = 0.05
 
 
@@ -92,26 +97,20 @@ def select_diseases(loo_dir, diseases, n_diseases):
     return available
 
 
-def map_disease_ids(diseases, disease_file):
-    """{catalogue disease ID: its ID in disease_file, or None}, by Stage 1's rule (resolve_disease_id): the same
-    ID, else the first disease listing it as a cross-reference ("EFO_0003767" -> xref "EFO:0003767")."""
-    disease_table = pa_parquet.read_table(disease_file, columns=["id", "dbXRefs"]).to_pandas()
-    known = set(disease_table["id"])
-    by_xref = {}
-    for disease_id, xrefs in zip(disease_table["id"], disease_table["dbXRefs"]):
-        if xrefs is not None:
-            for xref in xrefs:
-                by_xref.setdefault(xref, disease_id)
-    mapped = {}
+def seed_genes(loo_dir, diseases):
+    """What leave_one_out.py held out (its --seed-genes), from the diseases' cache_key.json."""
+    kinds = set()
     for disease in diseases:
-        if disease in known:
-            mapped[disease] = disease
-        else:
-            mapped[disease] = by_xref.get(re.sub(r"^([A-Za-z]+)_", r"\1:", disease))
-    return mapped
+        try:
+            kinds.add(json.loads((loo_dir / f"{disease}{LOO_SUFFIX}" / CACHE_FILE).read_text()).get("seed_genes", "genetic"))
+        except (FileNotFoundError, json.JSONDecodeError):
+            kinds.add("genetic")
+    if len(kinds) > 1:
+        raise SystemExit(f"{loo_dir} mixes leave-one-out runs of different seed genes: {sorted(kinds)}.")
+    return kinds.pop()
 
 
-def ot_baselines(association_dir, diseases):
+def ot_baselines(association_dir, diseases, hidden_datatype=HIDDEN_DATATYPE):
     """{disease: Series gene -> highest Open Targets score over every datatype except the hidden one}."""
     dataset = pa_dataset.dataset(sorted(association_dir.glob("*.parquet")), format="parquet")
     associations = dataset.to_table(
@@ -122,7 +121,7 @@ def ot_baselines(association_dir, diseases):
     if unknown:
         logger.warning("Unknown Open Targets datasource(s) %s - their rows are left out.", unknown)
     associations["datatype_id"] = associations["aggregationValue"].map(DATASOURCE_TO_DATATYPE)
-    visible = associations[associations["datatype_id"].notna() & (associations["datatype_id"] != HIDDEN_DATATYPE)]
+    visible = associations[associations["datatype_id"].notna() & (associations["datatype_id"] != hidden_datatype)]
     baselines = {}
     for disease, rows in visible.groupby("diseaseId"):
         baselines[disease] = rows.groupby("targetId")["associationScore"].max()
@@ -263,7 +262,9 @@ def main(argv=None):
     n_translated = sum(ot_ids[disease] != disease for disease in diseases)
     logger.info("Diseases: %d (%d found under another ID by cross-reference). Reading Open Targets associations "
                 "from %s ...", len(diseases), n_translated, args.association_dir)
-    baselines = ot_baselines(args.association_dir, sorted({ot_ids[disease] for disease in diseases}))
+    hidden = HIDDEN_DATATYPES[seed_genes(loo_dir, diseases)]
+    logger.info("Hidden from the Open Targets baseline: the %s datatype (what made the held-out genes seeds).", hidden)
+    baselines = ot_baselines(args.association_dir, sorted({ot_ids[disease] for disease in diseases}), hidden)
 
     summaries, all_ranked = [], []
     for disease in diseases:
