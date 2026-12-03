@@ -1,9 +1,9 @@
 # Validation
 
-Here, we built a **disease graph catalogue**: one graph per disease from a disease-pathway GSEA catalogue (>2500 diseases in total). Every disease graph contains genes on disease-relevant pathways and functional interactions between them. The graph catalogue can be used to find new disease-specific genes and/or drug target candidates based on pathway topology. 
+We built a **disease graph catalogue** (>2500 diseases in total): every disease graph contains genes on disease-relevant pathways and functional interactions between them. We used the graph catalogue test whether the pipeline could find known disease-associated genes and known drug targets based on pathway topology.
 
 
-We **evaluated the pipeline** to test if it can recover known disease-associated genes using leave-one-out cross-validation: we iteratively hold out each of the disease-associated genes and checked how highly the pipeline ranked it. We also examined the complementarity of the two network propagation algorithms (BFWalk and RWR) in recovering known disease-associated genes, and tested how to combine the highest-scoring genes from the two methods using five rank aggregation methods (Reciprocal Rank Fusion, Borda, Robust Rank Aggregation, union and intersection). We then ranked the same held-out genes by their disease association scores from Open Targets, and tested if the pipeline peforms better than simply sorting the Open Targets Platform data by association score.
+We iteratively hold out each disease-associated gene and checked how highly the pipeline ranked it. We also examined the complementarity of two network propagation algorithms (BFWalk and RWR) in recovering known disease-associated genes, and tested how to combine the highest-scoring genes from the two methods using five rank aggregation methods (Reciprocal Rank Fusion, Borda, Robust Rank Aggregation, union and intersection). We then ranked the same held-out genes by their disease association scores from Open Targets, and tested if the pipeline peforms better than simply sorting the Open Targets Platform data by association score.
 
 ## Data
 
@@ -25,15 +25,14 @@ python validation/build_graph_catalogue.py \
 ```
 
 One graph per disease, built exactly as Stage 3 of the pipeline builds it:
-- **Pathways:** the disease's Reactome gene sets with FDR < 0.05 (Reactome only for now). Diseases without such a pathway
+- Pathways: the disease's Reactome gene sets with FDR < 0.05. Diseases without such a pathway
   are left out (2,555 of the 3,766 diseases with GSEA results are kept).
-- **Graph:** nodes are all genes on these pathways; edges are the curated Reactome functional interactions
-  between them.
-- **Seeds:** disease-associated genes (those with genetic-association score > 0).
+- Graph: nodes are all genes on on the disease-relevant pathways identified by GSEA; edges are the curated Reactome functional interactions between them.
+- Seeds: disease-associated genes (genetic-association score > 0).
 
 `build_graph_catalogue.py` can be optionally run with `--diseases` (comma-separated disease IDs) or `--n-diseases` (number of diseases) for some diseases only.
 
-Output directory structure:
+**Disease graph catalogue directory structure:**
 
 ```
 validation/Disease_graph_catalogue/disease_graph_catalogue/
@@ -47,9 +46,18 @@ validation/Disease_graph_catalogue/disease_graph_catalogue/
     └── disease_pathways.tsv              set_id, gene_set, source_db, pval, fdr
 ```
 
-From here, Stage 5 of the pipeline can use the output directly for network propagation, run it with: `python pipeline/stage5_score_candidates.py --graph-dir <disease directory>`.
+From here, Stage 5 of the pipeline can use the output directly for network propagation, run it with:
+```bash
+python pipeline/stage5_score_candidates.py --graph-dir <disease directory>
+```
 
 ## Leave-one-out
+
+For each disease, every seed (i.e. disease-associated gene or known drug target) is iteratively held out from the seeds set: Stage 5 (BFWalk and RWR) scores these held-out genes using the remaining seeds.
+
+### Disease-associated genes
+
+It can be run with:
 
 ```
 python validation/leave_one_out.py \
@@ -57,9 +65,11 @@ python validation/leave_one_out.py \
     --diseases EFO_0003767,MONDO_0004975 --jobs 8
 ```
 
-For each disease, every seed is iteratively held out from the seeds set: Stage 5 (BFWalk and RWR) scores these held-out genes using the remaining seeds.
+Without `--diseases` or `--n-diseases`, every disease in the catalogue is run. `--max-seeds N` holds out a random sample of N seeds per disease (`--seed`). A disease already scored from the same input files and parameters is not scored again; but `--recompute` forces re-scoring.
 
-### Known drug targets instead of disease-associated genes
+### Known drug targets
+
+It can be run with:
 
 ```
 python validation/leave_one_out.py \
@@ -70,17 +80,10 @@ python validation/leave_one_out.py \
     --diseases EFO_0003767,MONDO_0004975 --jobs 8
 ```
 
-The same leave-one-out on the same disease graphs, but the seeds are the disease's **known drug targets**: the
-targets with an Open Targets `known_drug` score > 0 (datasource `clinical_precedence`, direct associations, 26.06),
-instead of the disease-associated genes. Every known drug target in the graph is held out in turn and ranked from
+**Known drug targets** are the
+targets with an Open Targets `known_drug` score > 0 (datasource `clinical_precedence`, direct associations, 26.06). Every known drug target in the graph is held out in turn and ranked from
 the remaining ones. The catalogue's 26.03 disease IDs are translated to 26.06 as in `compare_scores.py` (below);
-diseases without known drug targets in their graph are skipped. The output (default
-`validation/leave_one_out_known_drug_targets/`) has the same structure as below, with an extra
-`known_drug_evidence` column in `scores_left_out_details.tsv` (`genetic_evidence` is 0 for a drug target that is not
-a disease-associated gene). `compare_scores.py` run on this output hides the `known_drug` datatype from the Open
-Targets baseline instead of `genetic_association`.
-
-Without `--diseases` or `--n-diseases`, every disease in the catalogue is run. `--max-seeds N` holds out a random sample of N seeds per disease (`--seed`). A disease already scored from the same input files and parameters is not scored again; but `--recompute` forces re-scoring.
+diseases without known drug targets in their graph are skipped.
 
 ### Combining BFWalk and RWR
 
@@ -144,14 +147,14 @@ validation/leave_one_out/
 Both BFWalk and RWR perform better than random in recovering known-disease associated genes. ROC shows that both methods perform the same, and that all rank aggregation methods perform the same as BFWalk and RWR. However, ROC is not suitable for unbalanced datasets. PRC, which is more suitable for such datasets, shows that RWR performs overall better than BFWalk, and that four rank aggregation methods (RRF, Borda, RRA and intersection) perform better than any of the two methods. These results show that BFWalk and RWR are complementary, and that aggregating ranks from BFWalk and RWR is a better choice in recovering known disease-associated genes than using any of the two methods alone.
 
 ![leave_one_out_7diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_7diseases/roc_pr_curve_combined_all_diseases.png)
-*Figure 1: ROC and PRC for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 7 tested diseases.*
+*Figure 1: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 7 tested diseases.*
 
 ![leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png)
-*Figure 2: ROC and PRC for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 20 tested diseases.*
+*Figure 2: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 20 tested diseases.*
 
 #### Known drug targets, 20 diseases
 
-With known drug targets as seeds (`--seed-genes known_drug_targets --n-diseases 20`), 14 of the 20 diseases could be tested (1,544 held-out targets); the other 6 have fewer than 2 known drug targets in their graph. All methods perform far better than random and have a similar AUROC (0.84–0.86). On the PRC, BFWalk is better than RWR at the top of the list, and RRF, Borda, RRA and intersection are better than both. Aggregating BFWalk and RWR ranks, especially with RRF, is therefore the better choice for recovering known drug targets too.
+With known drug targets as seeds, 14 of the 20 diseases could be tested (1,544 held-out targets); the other 6 have fewer than 2 known drug targets in their graph. All methods perform far better than random and have a similar AUROC (0.84-0.86). On the PRC, BFWalk is better than RWR at the top of the list, and RRF, Borda, RRA and intersection are better than both BFWalk and RWR. Aggregating BFWalk and RWR ranks, especially with RRF, is therefore the better choice for recovering known drug targets.
 
 ![leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png)
 *Figure 3: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods, with known drug targets as seeds, in 14 diseases (1,544 held-out known drug targets).*
