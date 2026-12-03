@@ -5,7 +5,7 @@
 
 ## Overview
 
-Given a disease, the pipeline proposes candidate drug targets from pathway topology. First, the pipeline finds disease-relevant pathways from Reactome using the GSEA of disease-associated genes. Second, it builds an unweighted graph of functional interactions between all genes on these pathways. It then propagates the signal from seeds (i.e. disease-associated genes) over the graph (using [BFWalk](https://github.com/jedrzejkubica/BFWalk) and/or [Random Walk with Restart](https://github.com/anthbapt/multixrank)) to rank every non-seed gene as a drug target candidate, and annotates the ranking with Open Targets tractability and safety. The result is an interactive HTML report.
+Given a disease, the pipeline proposes candidate drug targets from pathway topology. The pipeline finds disease-relevant pathways using the GSEA of disease-associated genes and it builds an unweighted graph of functional interactions from Reactome between all genes on these pathways. Then it propagates the signal from seeds (i.e. disease-associated genes) over the graph (using [BFWalk](https://github.com/jedrzejkubica/BFWalk) and/or [Random Walk with Restart](https://github.com/anthbapt/multixrank)) to rank genes as drug target candidates, and annotates them using the Open Targets tractability and safety data. The result are presented in an interactive HTML report.
 
 ![docs/pipeline.png](docs/pipeline.png)
 
@@ -19,10 +19,10 @@ pip install -r requirements.txt
 >Note: [BFWalk](https://github.com/jedrzejkubica/BFWalk), Stage 5's default method, is not on PyPI yet:
 `requirements.txt` installs it from TestPyPI.
 
->On macOS, Apple's clang has no OpenMP, which BFWalk's C code needs. Build it with Homebrew GCC
-(`brew install gcc`, use the installed version number):
->```
->CC=gcc-15 LDSHARED="gcc-15 -bundle -undefined dynamic_lookup" pip install -r requirements.txt
+>On MacOS, Apple's clang has no OpenMP, which BFWalk's C code needs. Build it with Homebrew gcc:
+>```bash
+> brew install gcc
+> CC=gcc-15 LDSHARED="gcc-15 -bundle -undefined dynamic_lookup" pip install -r requirements.txt
 >```
 
 Check the installation:
@@ -36,6 +36,8 @@ what is missing. `python -m pytest` runs the test suite (without any downloads).
 
 
 ## Usage
+
+The input is a disease ID (e.g. MONDO_0005265), plus optional node and edge weights, and the output is an HTML report ranking candidate drug targets by network propagation from the disease-associated genes over its Reactome pathway graph, annotated with Open Targets tractability and safety data.
 
 **Whole pipeline**, one disease to `out/report.html`:
 
@@ -58,7 +60,7 @@ python pipeline/run_pipeline.py --disease MONDO_0005265 --data-dir data/ --out-d
 BFWalk is designed to be less biased towards highly connected hub genes than RWR: use it to find candidates beyond
 well-studied hubs, and use RWR when you prefer well-connected genes close to the seeds.
 
-See [docs/README.md](docs/README.md) for each stage's inputs, outputs and options.
+See [docs/README.md](docs/README.md) for more about each stage's inputs, outputs and options.
 
 
 ## Data
@@ -78,8 +80,8 @@ matrices (`graph_weight.npz`, `graph_sign.npz`) with `graph_gene_index.json`, an
 
 ## Development history
 
-See [development/README.md](development/README.md) and [development/prompt_history](development/prompt_history).
+See [development/README.md](development/README.md) and [development/prompt_history](development/prompt_history) for how the pipeline was implemented with AI agents: implementation prompts and what changed in response, and a reusable agent skill for building similar pipelines.
 
 ## Validation
 
-See [validation/README.md](validation/README.md).
+See [validation/README.md](validation/README.md) for how the pipeline was evaluated with leave-one-out cross-validation using disease-associated genes and known drug targets over a catalogue of more than 2,500 disease graphs, and compared to the Open Targets scores.
