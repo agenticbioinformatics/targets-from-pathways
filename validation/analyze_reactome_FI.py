@@ -1,8 +1,7 @@
 """Explore the Reactome functional-interaction (FI) network.
 
-Usage: python analyze_reactome_FI.py <FIsInGene_*.txt[.zip]> [outdir] [ReactomePathways.gmt]
+Usage: python validation/analyze_reactome_FI.py <FIsInGene_*.txt[.zip]> [outdir]
 Writes <outdir>/report.md (<= 250 words) and <outdir>/figure.png.
-If no GMT is given, ReactomePathways.gmt next to the FI file is used when present.
 """
 import os
 import sys
@@ -15,7 +14,6 @@ import pandas as pd
 
 fi_path = sys.argv[1]
 outdir = sys.argv[2] if len(sys.argv) > 2 else "out_reactome_FI"
-gmt_path = sys.argv[3] if len(sys.argv) > 3 else os.path.join(os.path.dirname(fi_path), "ReactomePathways.gmt")
 os.makedirs(outdir, exist_ok=True)
 
 # --- Load (9 MB table, loaded fully) ---
@@ -32,24 +30,6 @@ n_self = int((df.Gene1 == df.Gene2).sum())
 bidir = df.Direction.isin(["<->", "|-|", "<-|", "|->"])           # both genes act on each other
 dir_counts = df.Direction.value_counts()
 
-# --- Hierarchical pathways (inferred from GMT gene-set nesting; no relation file needed) ---
-hier = None
-if os.path.exists(gmt_path):
-    pw = {}
-    for line in open(gmt_path):
-        f = line.rstrip("\n").split("\t")
-        pw[f[1]] = (f[0], frozenset(f[2:]))
-    items = sorted(pw.items(), key=lambda kv: len(kv[1][1]))
-    nested = set()
-    for i, (pid, (_, gs)) in enumerate(items):
-        for pid2, (_, gs2) in items[i + 1:]:
-            if gs <= gs2:
-                nested.add(pid)
-    identical = sum(c for c in Counter(g for _, g in pw.values()).values() if c > 1)
-    gmt_genes = frozenset().union(*(g for _, g in pw.values()))
-    hier = dict(n=len(pw), nested=len(nested), identical=identical,
-                fi_in_gmt=len(set(genes) & gmt_genes), sizes=[len(g) for _, g in pw.values()])
-
 # --- Report ---
 r = ["# Reactome FI network",
      f"**File**: `{os.path.basename(fi_path)}`, {os.path.getsize(fi_path) / 1e6:.1f} MB, tab-separated, "
@@ -64,15 +44,7 @@ r = ["# Reactome FI network",
      f"Duplicate unordered pairs: {n_dup_pairs}; reciprocal rows (A-B and B-A): {n_reverse}; self-loops: {n_self}. "
      f"Each pair appears once, with Gene1 < Gene2 alphabetically: {bool((df.Gene1 < df.Gene2).all())}. "
      f"Bidirectional edges are encoded in one row via Direction (`<->`, `|-|`, `<-|`, `|->`): "
-     f"{bidir.sum():,} rows ({bidir.mean():.1%}); undirected (`-`): {(df.Direction == '-').sum():,}.",
-     "## Hierarchical pathways"]
-if hier:
-    r.append(f"The FI file has no pathway field. In `{os.path.basename(gmt_path)}` ({hier['n']:,} pathways, "
-             f"{min(hier['sizes'])}-{max(hier['sizes'])} genes) {hier['nested']:,} pathways are gene-set subsets of a "
-             f"larger one ({hier['identical']} share an identical gene set with another pathway), indicating the Reactome hierarchy is flattened "
-             f"into overlapping sets. {hier['fi_in_gmt']:,}/{len(genes):,} FI genes occur in the GMT.")
-else:
-    r.append("No GMT found; hierarchy not assessed (the FI file itself has no pathway field).")
+     f"{bidir.sum():,} rows ({bidir.mean():.1%}); undirected (`-`): {(df.Direction == '-').sum():,}."]
 words = "\n\n".join(r).split(" ")
 report = " ".join(words[:250]) + (" ..." if len(words) > 250 else "")
 open(os.path.join(outdir, "report.md"), "w").write(report + "\n")
