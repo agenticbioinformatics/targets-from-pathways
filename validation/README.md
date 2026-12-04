@@ -15,6 +15,14 @@ We iteratively hold out each disease-associated gene and checked how highly the 
 - Open Targets Platform 26.06: `target`, `disease` and `association_by_datasource_direct`
 - functional interactions from Reactome `FIsInGene_04142025_with_annotations.txt`
 
+### Exploring the Reactome functional interactions
+
+```
+python analyze_reactome_FI.py data/reactome/FIsInGene_04142025_with_annotations.txt
+```
+
+`analyze_reactome_FI.py` writes a short report and a figure to `out_reactome_FI/`. The report shows that the FI network has 272,622 interactions between 13,733 genes with no double edges (each pair is listed once, with bidirectional interactions encoded in the `Direction` column), and that the Reactome GMT has hierarchical pathways (2,839 of 2,868 pathways are gene-set subsets of a larger one).
+
 ## Disease graph catalogue
 
 ```
