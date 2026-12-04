@@ -24,6 +24,9 @@ python validation/analyze_reactome_pathways.py data/reactome/ReactomePathways.gm
 
 Each script writes a short report and a figure to `out_reactome_FI/` or `out_reactome_pathways/`. The FI network has 272,622 interactions between 13,733 genes with no double edges (each pair is listed once, with bidirectional interactions encoded in the `Direction` column). The GMT has hierarchical pathways: 2,839 of its 2,868 pathways are gene-set subsets of a larger one, and only the 29 top-level pathways are not.
 
+![out_reactome_pathways/figure.png](out_reactome_pathways/figure.png)
+*Figure 1: Pathway-size histogram and Venn diagram of the three largest top-level pathways: Signal Transduction, Disease and Immune System.*
+
 ## Disease graph catalogue
 
 ```
@@ -156,17 +159,17 @@ validation/leave_one_out/
 Both BFWalk and RWR perform better than random in recovering known-disease associated genes. ROC shows that both methods perform the same, and that all rank aggregation methods perform the same as BFWalk and RWR. However, ROC is not suitable for unbalanced datasets. PRC, which is more suitable for such datasets, shows that RWR performs overall better than BFWalk, and that four rank aggregation methods (RRF, Borda, RRA and intersection) perform better than any of the two methods. These results show that BFWalk and RWR are complementary, and that aggregating ranks from BFWalk and RWR is a better choice in recovering known disease-associated genes than using any of the two methods alone.
 
 ![leave_one_out_7diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_7diseases/roc_pr_curve_combined_all_diseases.png)
-*Figure 1: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 7 tested diseases.*
+*Figure 2: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 7 tested diseases.*
 
 ![leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_20diseases/roc_pr_curve_combined_all_diseases.png)
-*Figure 2: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 20 tested diseases.*
+*Figure 3: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods (RRF, Borda, RRA, union and intersection) in 20 tested diseases.*
 
 #### Known drug targets, 20 diseases
 
 With known drug targets as seeds, 14 of the 20 diseases could be tested (1,544 held-out targets); the other 6 have fewer than 2 known drug targets in their graph. All methods perform far better than random and have a similar AUROC (0.84-0.86). On the PRC, BFWalk is better than RWR at the top of the list, and RRF, Borda, RRA and intersection are better than both BFWalk and RWR. Aggregating BFWalk and RWR ranks, especially with RRF, is therefore the better choice for recovering known drug targets.
 
 ![leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png](leave_one_out_known_drug_targets_20diseases/roc_pr_curve_combined_all_diseases.png)
-*Figure 3: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods, with known drug targets as seeds, in 14 diseases (1,544 held-out known drug targets).*
+*Figure 4: ROC and PRC (x-fold enrichment over random) for BFWalk, RWR and five rank aggregation methods, with known drug targets as seeds, in 14 diseases (1,544 held-out known drug targets).*
 
 
 ## This pipeline vs Open Targets Platform scores

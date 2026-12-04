@@ -9,6 +9,11 @@ validation/*
 !validation/*.py
 !validation/README.md
 
+# upload reactome data analysis results
+!validation/out_reactome_pathways/
+validation/out_reactome_pathways/*
+!validation/out_reactome_pathways/figure.png
+
 # upload prelimiary results (26/10/2026, 7 diseases and 20 diseases)
 !validation/leave_one_out_7diseases/
 validation/leave_one_out_7diseases/*
